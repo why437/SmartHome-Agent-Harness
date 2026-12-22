@@ -7,6 +7,7 @@
 - [x] 整理[技术选型说明](program_file/技术选型说明.md)和[Agent Harness 框架技术报告](program_file/Agent_Harness框架技术报告.md)。
 - [x] 编写[第七章源码导读](program_file/第七章源码导读.md)，跟踪读数、决策和设备调用。
 - [x] 建立开发指南、任务清单和变更记录。
+- [x] 建立本地 Git 版本基线，约定源码写入前先审查 Diff，整理 [Git 学习指南](Git学习指南.md)。
 
 ## P0　先保证演示和真实执行可区分
 
