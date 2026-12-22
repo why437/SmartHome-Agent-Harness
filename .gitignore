@@ -1,0 +1,24 @@
+# 根目录的课程资料、驱动示例和本地工具
+/*.pdf
+/python-sensor/
+/WindTerm/
+/传感器介绍/
+/软件/
+
+# Python 和编辑器生成的本地文件
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.idea/
+.vscode/
+*.log
+
+# 本地环境和设备配置。共享样例可使用 config.example.json
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+/program_file/config.json
