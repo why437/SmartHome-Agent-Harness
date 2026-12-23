@@ -1,0 +1,60 @@
+"""替换 SSH 子进程，验证远程执行结果如何传到离屏窗口。"""
+import subprocess
+import unittest
+from unittest.mock import patch
+
+from PyQt5.QtWidgets import QApplication
+
+import main_threads as app
+
+
+class ControlResultTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qt = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+
+    def setUp(self):
+        with patch.object(app.QThread, "start"):
+            self.window = app.MainApp()
+        self.addCleanup(self.window.close)
+        ssh = patch.object(subprocess, "run")
+        self.run_ssh = ssh.start()
+        self.addCleanup(ssh.stop)
+
+    def run_light(self, online=True):
+        thread = self.window.control_thread
+        thread.set_command("开灯", True)
+        with patch.multiple(app.hardware_bridge, USE_REAL_HARDWARE=True, _connected_cache=online), \
+                patch.object(app.time, "sleep", side_effect=lambda _: thread.stop()):
+            thread.run()
+        if online:
+            self.run_ssh.assert_called_once()
+        else:
+            self.run_ssh.assert_not_called()
+
+    def test_timeout(self):
+        self.run_ssh.side_effect = subprocess.TimeoutExpired("ssh", 5)
+        self.check_failure()
+
+    def test_nonzero_exit(self):
+        self.run_ssh.return_value = subprocess.CompletedProcess(["ssh"], 1, "")
+        self.check_failure()
+
+    def test_empty_stdout(self):
+        self.run_ssh.return_value = subprocess.CompletedProcess(["ssh"], 0, "")
+        self.run_light()
+        self.assertIn("● 开", self.window.st_led_l.text())
+        self.assertIn("未回读", self.window.st_led_l.text())
+
+    def test_offline(self):
+        self.run_light(online=False)
+        self.assertIn("状态未知", self.window.st_led_l.text())
+        self.assertIn("未下发硬件", self.window.text_log.toPlainText())
+
+    def check_failure(self):
+        self.window.on_action("开灯", True, True)
+        self.run_light()
+        self.assertNotIn("● 开", self.window.st_led_l.text())
+        self.assertIn("状态未知", self.window.st_led_l.text())
+        self.assertIn("执行失败", self.window.text_log.toPlainText())
+        self.assertIn("远程命令失败或超时", self.window.text_log.toPlainText())

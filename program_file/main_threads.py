@@ -107,7 +107,7 @@ class RecognizeThread(QThread):
 
 class ControlThread(QThread):
     """控制线程：执行指令；用互斥锁保护指令变量，防止同时写乱"""
-    action_ready = pyqtSignal(str, bool)  # 日志、是否走了真实硬件路径
+    action_ready = pyqtSignal(str, bool, bool)  # 指令、成功、尝试远程控制
 
     def __init__(self):
         super().__init__()
@@ -140,11 +140,9 @@ class ControlThread(QThread):
                     # 模拟输入只能用于演示，即使实验箱在线也不调用硬件接口。
                     if real_input is True:
                         ok, real = hardware_bridge.control_device(device, action)
-                        tag = "真实硬件" if real else "模拟执行"
                     else:
-                        real = False
-                        tag = "模拟输入，未下发硬件"
-                    self.action_ready.emit(f"执行动作：{cmd}（{tag}）", real)
+                        ok, real = True, False
+                    self.action_ready.emit(cmd, ok, real)
             time.sleep(0.2)
 
     def stop(self):
@@ -298,7 +296,7 @@ class MainApp(QMainWindow, Ui_mainWindow):
 
     def _set_state(self, state_label, on, real):
         text = "● 开" if on else "○ 关"
-        state_label.setText(text if real else text + "（模拟）")
+        state_label.setText(text + ("（命令成功，未回读）" if real else "（模拟）"))
         state_label.setStyleSheet("color:#3fb950" if on else "color:#6e7681")
 
     def _refresh_badges(self, real):
@@ -355,16 +353,20 @@ class MainApp(QMainWindow, Ui_mainWindow):
     def on_gesture(self, name):
         self.log(f"检测到真实手势：{name}（PAJ7620U2 / i2c-8 0x73）")
 
-    def on_action(self, action, real):
-        self.log(action)
-        if "开灯" in action:
-            self._set_state(self.st_led_l, True, real)
-        elif "关灯" in action:
-            self._set_state(self.st_led_l, False, real)
-        elif "加湿" in action:
-            self._set_state(self.st_hum_l, True, real)
-        elif "制冷" in action:
-            self._set_state(self.st_air_l, True, real)
+    def on_action(self, cmd, ok, real):
+        label, on = {
+            "开灯": (self.st_led_l, True), "关灯": (self.st_led_l, False),
+            "加湿": (self.st_hum_l, True), "制冷": (self.st_air_l, True),
+        }[cmd]
+        if not ok:
+            reason = "远程命令失败或超时" if real else "未下发硬件"
+            self.log(f"执行失败：{cmd}（{reason}，设备状态未知）")
+            label.setText("状态未知（执行失败）")
+            label.setStyleSheet("color:#d29922")
+            return
+        tag = "命令成功，未回读" if real else "模拟输入，未下发硬件"
+        self.log(f"执行动作：{cmd}（{tag}）")
+        self._set_state(label, on, real)
 
     def closeEvent(self, event):
         """关闭窗口时先停线程，避免程序卡住"""

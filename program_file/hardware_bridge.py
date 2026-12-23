@@ -76,7 +76,7 @@ def control_device(device, action):
     控制执行器。
     device: 'led' / 'humidifier' / 'aircon'
     action: 'on' / 'off'
-    返回 (是否成功, 是否真实硬件)
+    返回 (命令是否成功, 是否尝试远程控制)，不代表设备回读。
     """
     if USE_REAL_HARDWARE and is_box_online():
         # 实验箱上对应的控制脚本（按引脚）
@@ -88,10 +88,9 @@ def control_device(device, action):
         if script:
             lib, code = script
             py = f"import {lib}; {lib}.{code}" if lib == "Dscene" else f"from {lib} import *; {code}"
-            _ssh(f"cd {REMOTE_DIR} && {BOX_PYTHON} -c \"{py}\"")
-            return True, True
-    # 模拟：只是没真执行，返回 False 表示模拟
-    return True, False
+            out = _ssh(f"cd {REMOTE_DIR} && {BOX_PYTHON} -c \"{py}\"")
+            return out is not None, True
+    return False, False
 
 
 def read_gesture(window=1.5):
