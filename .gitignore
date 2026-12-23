@@ -22,3 +22,9 @@ venv/
 *.key
 *.pem
 /program_file/config.json
+
+# Qt Designer 练习文件和临时图片
+/exa_smart.ui
+/images/mermaid-diagram.png
+/program_file/Ui_exa_smart.py
+/program_file/exa_smart.ui
