@@ -33,6 +33,52 @@ class InputIsolationTests(unittest.TestCase):
         with patch.object(app.time, "sleep", side_effect=lambda _: thread.stop()):
             thread.run()
 
+    def run_control_once(self):
+        # 上轮同步执行后 stop() 已清除运行标志。
+        self.window.control_thread.is_running = True
+        self.run_once(self.window.control_thread)
+
+    def test_cooling_boundaries(self):
+        for temp, action, state in [
+            (29, "on", "● 开"), (28, None, "● 开"),
+            (26, None, "● 开"), (24, None, "● 开"),
+            (23, "off", "○ 关"), (24, None, "○ 关"),
+            (26, None, "○ 关"), (28, None, "○ 关"),
+        ]:
+            with self.subTest(temp=temp, state=state):
+                self.write.reset_mock()
+                self.window.on_data(temp, 55, 520, True)
+                self.run_control_once()
+                if action is None:
+                    self.write.assert_not_called()
+                else:
+                    self.write.assert_called_once_with("aircon", action)
+                self.assertIn(state, self.window.st_air_l.text())
+
+    def test_simulated_cooling(self):
+        for temp, state in [(29, "● 开"), (23, "○ 关")]:
+            self.window.on_data(temp, 55, 520, False)
+            self.run_control_once()
+            self.assertIn(state + "（模拟）", self.window.st_air_l.text())
+        self.write.assert_not_called()
+        self.ssh.assert_not_called()
+
+    def test_failed_cooling_stop(self):
+        self.window.on_action("制冷", True, True)
+        self.write.return_value = (False, True)
+        self.window.on_data(23, 55, 520, True)
+        self.run_control_once()
+        self.write.assert_called_once_with("aircon", "off")
+        self.assertIn("状态未知", self.window.st_air_l.text())
+
+    def test_cooling_only_in_auto_mode(self):
+        for mode in ("手势", "语音"):
+            self.window.set_mode(mode)
+            for temp in (23, 29):
+                self.window.on_data(temp, 55, 520, True)
+                self.run_control_once()
+                self.write.assert_not_called()
+
     def check_light(self, simulated):
         self.run_once(self.window.control_thread)
         label = self.window.st_led_l.text()

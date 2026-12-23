@@ -134,6 +134,7 @@ class ControlThread(QThread):
                     "开灯": ("led", "on"), "关灯": ("led", "off"),
                     "加湿": ("humidifier", "on"),
                     "制冷": ("aircon", "on"),
+                    "停止制冷": ("aircon", "off"),
                 }
                 if cmd in device_map:
                     device, action = device_map[cmd]
@@ -338,8 +339,11 @@ class MainApp(QMainWindow, Ui_mainWindow):
                 self.control_thread.set_command("开灯", real)
             if hum < 50:
                 self.control_thread.set_command("加湿", real)
-            if temp < 25:
+            # 24～28℃（含边界）不发送制冷指令，保持原状态。
+            if temp > 28:
                 self.control_thread.set_command("制冷", real)
+            elif temp < 24:
+                self.control_thread.set_command("停止制冷", real)
 
     def on_command(self, source, cmd, real_input):
         """收到识别线程的指令：只有匹配当前模式才执行（互斥的核心）"""
@@ -357,6 +361,7 @@ class MainApp(QMainWindow, Ui_mainWindow):
         label, on = {
             "开灯": (self.st_led_l, True), "关灯": (self.st_led_l, False),
             "加湿": (self.st_hum_l, True), "制冷": (self.st_air_l, True),
+            "停止制冷": (self.st_air_l, False),
         }[cmd]
         if not ok:
             reason = "远程命令失败或超时" if real else "未下发硬件"
