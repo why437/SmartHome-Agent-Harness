@@ -28,3 +28,11 @@ venv/
 /images/mermaid-diagram.png
 /program_file/Ui_exa_smart.py
 /program_file/exa_smart.ui
+
+# 老师提供的模型训练及部署参考资料
+/FP16/
+/data/
+/onnx2rknn/
+
+# 智能视觉分拣项目独立管理
+/smart-sorting/
