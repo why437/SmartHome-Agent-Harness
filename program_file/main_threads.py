@@ -8,6 +8,7 @@ from PyQt5.QtCore import QThread, QTimer, pyqtSignal, Qt
 from Ui_smarthome import Ui_mainWindow
 import hardware_bridge
 from home_config import CONFIG
+from rule_agent import ActionResult, HomeContext, RuleAgent
 
 
 # 深色科技风样式表（Qt Style Sheets，语法与 CSS 类似）
@@ -193,10 +194,12 @@ class ControlThread(StoppableThread):
             ok, real = hardware_bridge.control_device(device, action)
         else:
             ok, real = True, False
+        result = ActionResult(cmd, ok, attempted_remote=real)
         with self.condition:
             self.active = None
-            self.results[device, real_input] = ("成功", action) if ok else ("失败", None)
-        self.action_ready.emit(cmd, ok, real)
+            self.results[device, real_input] = ("成功", action) if result.ok else ("失败", None)
+        # 保留现有 Qt 信号格式，让原来的界面和测试继续接收三个参数。
+        self.action_ready.emit(result.command, result.ok, result.attempted_remote)
         self.state_changed.emit()
         return True
 
@@ -414,32 +417,21 @@ class MainApp(QMainWindow, Ui_mainWindow):
         self.log("控制模式 → " + mode + "（其他模式已互斥关闭）")
 
     def on_data(self, temp, hum, light, real):
-        """收到采集线程的数据：更新界面 + 自动模式下判断阈值"""
+        """更新界面，把本轮读数交给本地规则，并保留输入来源。"""
         if self.closing:
             return
         self.label_temp.setText(f"{temp}")
         self.label_humidity.setText(f"{hum}")
         self.label_light.setText(f"{light}")
         self._refresh_badges(real)
-        if self.mode != "自动":
-            return
-        if self.display_real != real:
+        if self.mode == "自动" and self.display_real != real:
             self.display_real = real
             self.refresh_states()
-        # 两个阈值之间（含边界）不提交指令，保留上次的目标。
-        limits = CONFIG.thresholds
-        if light < limits.light_low:
-            self.control_thread.set_command("开灯", real, automatic=True)
-        elif light > limits.light_high:
-            self.control_thread.set_command("关灯", real, automatic=True)
-        if hum < limits.humidity_low:
-            self.control_thread.set_command("加湿", real, automatic=True)
-        elif hum > limits.humidity_high:
-            self.control_thread.set_command("停止加湿", real, automatic=True)
-        if temp > limits.temperature_high:
-            self.control_thread.set_command("制冷", real, automatic=True)
-        elif temp < limits.temperature_low:
-            self.control_thread.set_command("停止制冷", real, automatic=True)
+        context = HomeContext(self.mode, temp, hum, light, real)
+        for action in RuleAgent.decide(context, CONFIG.thresholds):
+            self.control_thread.set_command(
+                action.command, context.real_input, automatic=True
+            )
 
     def on_command(self, source, cmd, real_input):
         """收到识别线程的指令：只有匹配当前模式才执行（互斥的核心）"""
