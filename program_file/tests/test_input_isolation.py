@@ -46,7 +46,8 @@ class InputIsolationTests(unittest.TestCase):
         ]:
             with self.subTest(temp=temp, state=state):
                 self.write.reset_mock()
-                self.window.on_data(temp, 55, 520, True)
+                # 光照取滞回区中间值，避免同时触发自动关灯。
+                self.window.on_data(temp, 55, 400, True)
                 self.run_control_once()
                 if action is None:
                     self.write.assert_not_called()
@@ -56,16 +57,19 @@ class InputIsolationTests(unittest.TestCase):
 
     def test_simulated_cooling(self):
         for temp, state in [(29, "● 开"), (23, "○ 关")]:
-            self.window.on_data(temp, 55, 520, False)
+            self.window.on_data(temp, 55, 400, False)
             self.run_control_once()
             self.assertIn(state + "（模拟）", self.window.st_air_l.text())
         self.write.assert_not_called()
         self.ssh.assert_not_called()
 
     def test_failed_cooling_stop(self):
-        self.window.on_action("制冷", True, True)
+        self.window.on_data(29, 55, 400, True)
+        self.run_control_once()
+        self.assertIn("● 开", self.window.st_air_l.text())
+        self.write.reset_mock()
         self.write.return_value = (False, True)
-        self.window.on_data(23, 55, 520, True)
+        self.window.on_data(23, 55, 400, True)
         self.run_control_once()
         self.write.assert_called_once_with("aircon", "off")
         self.assertIn("状态未知", self.window.st_air_l.text())
@@ -74,7 +78,7 @@ class InputIsolationTests(unittest.TestCase):
         for mode in ("手势", "语音"):
             self.window.set_mode(mode)
             for temp in (23, 29):
-                self.window.on_data(temp, 55, 520, True)
+                self.window.on_data(temp, 55, 400, True)
                 self.run_control_once()
                 self.write.assert_not_called()
 
