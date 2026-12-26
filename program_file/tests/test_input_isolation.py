@@ -21,6 +21,7 @@ class InputIsolationTests(unittest.TestCase):
         bridge = app.hardware_bridge
         self.ssh = self.replace(bridge, "_ssh")
         self.replace(bridge, "_connected_cache", True)
+        self.replace(bridge, "_retry_at", 0.0)
         self.replace(bridge, "USE_REAL_HARDWARE", True)
         self.write = self.replace(bridge, "control_device")
         self.write.return_value = (True, True)
@@ -35,7 +36,8 @@ class InputIsolationTests(unittest.TestCase):
         return replacement.start()
 
     def run_once(self, thread):
-        with patch.object(app.time, "sleep", side_effect=lambda _: thread.stop()):
+        # 让本轮等待正常结束（包含模拟语音），下一轮检查时退出。
+        with patch.object(thread.stop_event, "wait", side_effect=lambda _: thread.stop()):
             thread.run()
 
     def run_control_once(self):

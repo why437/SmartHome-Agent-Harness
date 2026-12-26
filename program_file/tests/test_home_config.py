@@ -95,7 +95,7 @@ class ConfigTests(unittest.TestCase):
             CompletedProcess([], 0, output)
             for output in ("OK", "DATA 25 55 400", "GESTURE Up", "")]
         with patch.multiple(bridge, HW=hw, USE_REAL_HARDWARE=hw.use_real_hardware,
-                            _connected_cache=None):
+                            _connected_cache=None, _retry_at=0.0):
             self.assertEqual(bridge.read_sensors(), (25, 55, 400, True))
             self.assertEqual(bridge.read_gesture(), ("Up", True))
             self.assertEqual(bridge.control_device("led", "on"), (True, True))
@@ -113,7 +113,7 @@ class ConfigTests(unittest.TestCase):
                                        humidity_low=56, humidity_high=57,
                                        temperature_low=20, temperature_high=25)
         from unittest.mock import Mock
-        window = Mock(mode="自动", display_real=False)
+        window = Mock(mode="自动", display_real=False, closing=False)
         submit = window.control_thread.set_command
         with patch.object(app, "CONFIG", self.save()):
             for sample, expected in [

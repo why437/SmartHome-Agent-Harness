@@ -6,6 +6,9 @@
 import random
 import shlex
 import subprocess
+from contextlib import contextmanager
+from threading import RLock, local
+from time import monotonic
 
 from home_config import CONFIG
 
@@ -18,12 +21,37 @@ def _remote_python():
     return f"cd {shlex.quote(HW.remote_dir)} && {shlex.quote(HW.python)}"
 
 
-_connected_cache = None   # 缓存连接状态，避免每次都 ping
+RETRY_SECONDS = 5
+_connected_cache = None
+_retry_at = 0.0
+# 探测本身也会调用 _ssh，失败时同一线程需要再次获取锁。
+_probe_lock = RLock()
+_worker = local()
+
+
+@contextmanager
+def stop_on(event):
+    """只为当前工作线程登记停止事件，不影响其他线程或独立调用。"""
+    previous = getattr(_worker, "stop", None)
+    _worker.stop = event
+    try:
+        yield
+    finally:
+        _worker.stop = previous
+
+
+def _offline():
+    global _connected_cache, _retry_at
+    with _probe_lock:
+        _connected_cache = False
+        _retry_at = monotonic() + RETRY_SECONDS
 
 
 def _ssh(command, timeout=None):
     """执行一次远程命令，返回输出文本；失败返回 None"""
-    if not USE_REAL_HARDWARE:
+    # 一次采集可能先探测再读传感器。关窗后不启动下一条 SSH。
+    stop = getattr(_worker, "stop", None)
+    if not USE_REAL_HARDWARE or (stop is not None and stop.is_set()):
         return None
     if timeout is None:
         timeout = HW.ssh_timeout
@@ -42,20 +70,30 @@ def _ssh(command, timeout=None):
         )
         if r.returncode == 0:
             return r.stdout.strip()
-    except Exception:
-        pass
+        # 远端脚本自身报错不应让其他传感器也停止工作。
+        if r.returncode == 255:
+            _offline()
+    except (OSError, subprocess.SubprocessError):
+        _offline()
     return None
 
 
 def is_box_online():
-    """检测实验箱是否在线（只检测一次，缓存结果）"""
-    global _connected_cache
+    """离线后由下一轮读写触发重试，多个线程共享一次探测。"""
+    global _connected_cache, _retry_at
     if not USE_REAL_HARDWARE:
         return False
-    if _connected_cache is None:
-        out = _ssh("echo OK")
-        _connected_cache = (out == "OK")
-    return _connected_cache
+    with _probe_lock:
+        if _connected_cache is True:
+            return True
+        if monotonic() < _retry_at:
+            return False
+        if _ssh("echo OK") != "OK":
+            _offline()
+            return False
+        _connected_cache = True
+        _retry_at = 0.0
+        return True
 
 
 def read_sensors():

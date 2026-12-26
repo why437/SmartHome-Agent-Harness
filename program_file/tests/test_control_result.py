@@ -24,7 +24,8 @@ class ControlResultTests(unittest.TestCase):
     def run_light(self, online=True):
         thread = self.window.control_thread
         thread.set_command("开灯", True)
-        with patch.multiple(app.hardware_bridge, USE_REAL_HARDWARE=True, _connected_cache=online):
+        with patch.multiple(app.hardware_bridge, USE_REAL_HARDWARE=True,
+                            _connected_cache=online, _retry_at=0.0 if online else float("inf")):
             # 同步消费一次，直接检查结果信号更新后的界面。
             self.assertTrue(thread.process_next())
         if online:

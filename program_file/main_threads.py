@@ -1,11 +1,10 @@
 import sys
 import random
-import time
 from collections import deque
-from threading import Condition
+from threading import Condition, Event
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QPushButton, QLabel,
                              QFrame, QGroupBox, QHBoxLayout, QVBoxLayout, QWidget)
-from PyQt5.QtCore import QThread, pyqtSignal, Qt
+from PyQt5.QtCore import QThread, QTimer, pyqtSignal, Qt
 from Ui_smarthome import Ui_mainWindow
 import hardware_bridge
 from home_config import CONFIG
@@ -51,26 +50,34 @@ QTextEdit {
 """
 
 
-class CollectThread(QThread):
+class StoppableThread(QThread):
+    """停止事件同时唤醒轮询等待，并阻止后续 SSH 调用。"""
+    def __init__(self):
+        super().__init__()
+        self.stop_event = Event()
+
+    def run(self):
+        with hardware_bridge.stop_on(self.stop_event):
+            self.work()
+
+    def stop(self):
+        self.stop_event.set()
+
+
+class CollectThread(StoppableThread):
     """采集线程：优先读实验箱真实传感器，离线时自动用模拟数据"""
     data_ready = pyqtSignal(float, float, int, bool)   # 温度、湿度、光照、是否真实
 
-    def __init__(self):
-        super().__init__()
-        self.is_running = True
-
-    def run(self):
-        """线程 start() 后自动执行这里；注意：这里不能直接操作界面"""
-        while self.is_running:
+    def work(self):
+        while not self.stop_event.is_set():
             temp, hum, light, real = hardware_bridge.read_sensors()
+            if self.stop_event.is_set():
+                break
             self.data_ready.emit(temp, hum, light, real)   # 发信号给主线程
-            time.sleep(1)
-
-    def stop(self):
-        self.is_running = False
+            self.stop_event.wait(1)
 
 
-class RecognizeThread(QThread):
+class RecognizeThread(StoppableThread):
     """识别线程：读实验箱真实手势传感器；语音识别未接入，仍用模拟指令"""
     command_ready = pyqtSignal(str, str, bool)  # 模式、指令、是否为真实输入
     gesture_ready = pyqtSignal(str)        # 信号携带：检测到的手势名
@@ -84,13 +91,11 @@ class RecognizeThread(QThread):
         "Wave": "开灯",
     }
 
-    def __init__(self):
-        super().__init__()
-        self.is_running = True
-
-    def run(self):
-        while self.is_running:
+    def work(self):
+        while not self.stop_event.is_set():
             name, real = hardware_bridge.read_gesture()
+            if self.stop_event.is_set():
+                break
             if real:
                 if name:
                     self.gesture_ready.emit(name)
@@ -101,14 +106,12 @@ class RecognizeThread(QThread):
                 # 即使 SSH 在线，手势脚本也可能失败。
                 self.command_ready.emit("手势", random.choice(["开灯", "关灯", "加湿", "制冷"]), False)
             # 语音识别尚未接入，保留一条模拟指令用于演示互斥
-            time.sleep(2)
+            if self.stop_event.wait(2):
+                break
             self.command_ready.emit("语音", random.choice(["开灯", "关灯", "加湿", "制冷"]), False)
 
-    def stop(self):
-        self.is_running = False
 
-
-class ControlThread(QThread):
+class ControlThread(StoppableThread):
     """按提交顺序执行指令，空闲时等待新指令或停止通知。"""
     action_ready = pyqtSignal(str, bool, bool)  # 指令、成功、尝试远程控制
     state_changed = pyqtSignal()  # 只通知窗口刷新，状态以锁内最新快照为准
@@ -169,7 +172,7 @@ class ControlThread(QThread):
             self.pending.clear()
         self.state_changed.emit()
 
-    def run(self):
+    def work(self):
         while self.process_next(wait=True):
             pass
 
@@ -199,6 +202,7 @@ class ControlThread(QThread):
 
     def stop(self):
         with self.condition:
+            super().stop()
             self.is_running = False
             self.pending.clear()
             self.condition.notify_all()  # 空队列上的线程也需要被唤醒才能退出
@@ -226,6 +230,11 @@ class MainApp(QMainWindow, Ui_mainWindow):
         self.collect_thread = CollectThread()
         self.recognize_thread = RecognizeThread()
         self.control_thread = ControlThread()
+        self.workers = (self.control_thread, self.collect_thread, self.recognize_thread)
+        self.closing = False
+        self.close_timer = QTimer(self)
+        self.close_timer.setInterval(50)
+        self.close_timer.timeout.connect(self.close)
         self.set_mode("自动")
 
         # 连接信号槽：子线程信号 → 主线程函数
@@ -406,6 +415,8 @@ class MainApp(QMainWindow, Ui_mainWindow):
 
     def on_data(self, temp, hum, light, real):
         """收到采集线程的数据：更新界面 + 自动模式下判断阈值"""
+        if self.closing:
+            return
         self.label_temp.setText(f"{temp}")
         self.label_humidity.setText(f"{hum}")
         self.label_light.setText(f"{light}")
@@ -432,6 +443,8 @@ class MainApp(QMainWindow, Ui_mainWindow):
 
     def on_command(self, source, cmd, real_input):
         """收到识别线程的指令：只有匹配当前模式才执行（互斥的核心）"""
+        if self.closing:
+            return
         if self.mode == source:
             self.display_real = real_input
             tag = "真实" if real_input else "模拟"
@@ -441,6 +454,8 @@ class MainApp(QMainWindow, Ui_mainWindow):
             self.log(f"忽略{source}指令（当前模式：{self.mode}）")
 
     def on_gesture(self, name):
+        if self.closing:
+            return
         self.log(f"检测到真实手势：{name}（PAJ7620U2 / i2c-8 0x73）")
 
     def on_action(self, cmd, ok, real):
@@ -453,10 +468,20 @@ class MainApp(QMainWindow, Ui_mainWindow):
         self.log(f"执行动作：{cmd}（{tag}）")
 
     def closeEvent(self, event):
-        """关闭窗口时先停线程，避免程序卡住"""
-        self.collect_thread.stop()
-        self.recognize_thread.stop()
-        self.control_thread.stop()
+        """保留窗口和线程引用，等待已发出的 SSH 返回或超时。"""
+        if not self.closing:
+            self.closing = True
+            for worker in self.workers:
+                worker.stop()
+            self.setEnabled(False)
+            self.log("正在等待工作线程退出…")
+        # 让 Qt 继续处理界面事件，重复点击关闭也只用一个定时器。
+        if any(worker.isRunning() for worker in self.workers):
+            event.ignore()
+            if not self.close_timer.isActive():
+                self.close_timer.start()
+            return
+        self.close_timer.stop()
         event.accept()
 
 
