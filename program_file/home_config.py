@@ -1,13 +1,45 @@
 """启动时加载一次智能家居配置，任何字段错误都回到模拟模式。"""
 import json
 import math
+import os
 import re
 from dataclasses import dataclass, fields
 from ipaddress import IPv4Address
 from pathlib import Path
 
+try:
+    from dotenv import dotenv_values
+except ImportError:
+    # 没有安装 python-dotenv 时，系统环境变量和本地 JSON 仍可用。
+    dotenv_values = None
+
 # 从 VS Code、项目根目录或其他目录启动时，都读取同一个文件。
 CONFIG_PATH = Path(__file__).resolve().with_name("config.json")
+ENV_PATH = CONFIG_PATH.parent.parent / ".env"
+HARDWARE_SETTINGS = {
+    "host": "SMARTHOME_BOX_HOST",
+    "remote_dir": "SMARTHOME_REMOTE_DIR",
+    "python": "SMARTHOME_BOX_PYTHON",
+}
+
+
+def _read_env():
+    """只解析项目根目录的文件，不搜索父目录或修改进程环境。"""
+    if dotenv_values is None or not ENV_PATH.is_file():
+        return {}
+    # 禁用变量插值，避免把其他环境变量的内容拼进路径或密钥。
+    return dotenv_values(ENV_PATH, encoding="utf-8-sig", interpolate=False)
+
+
+def read_setting(name, values=None):
+    """系统变量优先，显式设置为空也会屏蔽文件中的同名值。"""
+    if name not in HARDWARE_SETTINGS.values() and name != "DASHSCOPE_API_KEY":
+        raise ValueError("未知配置项")
+    if name in os.environ:
+        return os.environ[name].strip()
+    if values is None:
+        values = _read_env()
+    return (values.get(name) or "").strip()
 
 
 @dataclass(frozen=True)
@@ -88,11 +120,19 @@ def load_config(path=CONFIG_PATH):
     """整份验证通过后才使用本地配置，错误提示不包含文件内容。"""
     try:
         text = Path(path).read_text(encoding="utf-8-sig")
-        return _validate(json.loads(text, object_pairs_hook=_unique_keys))
+        data = json.loads(text, object_pairs_hook=_unique_keys)
+        # 不能用环境变量修补损坏的 JSON 并意外开启真机。
+        _validate(data)
+        values = _read_env()
+        for field, name in HARDWARE_SETTINGS.items():
+            value = read_setting(name, values)
+            if value:
+                data["hardware"][field] = value
+        return _validate(data)
     except FileNotFoundError:
         return HomeConfig(notice="未找到 config.json，使用模拟模式和默认阈值")
     except (OSError, ValueError, TypeError, OverflowError, RecursionError):
-        return HomeConfig(notice="config.json 无效或无法读取，使用模拟模式和默认阈值")
+        return HomeConfig(notice="配置文件或环境参数无效，使用模拟模式和默认阈值")
 
 
 CONFIG = load_config()

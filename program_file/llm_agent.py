@@ -1,9 +1,9 @@
 """可选的中文意图识别。模型只返回候选指令，不访问 Qt 或设备。"""
 import json
-import os
 from http.client import HTTPSConnection, HTTPException
 from time import monotonic
 
+from home_config import read_setting
 from home_tools import COMMANDS, validate_text_plan
 
 
@@ -31,7 +31,7 @@ def parse_actions(content):
 
 
 def request_plan(payload, timeout):
-    key = os.getenv("DASHSCOPE_API_KEY", "").strip()
+    key = read_setting("DASHSCOPE_API_KEY")
     if not key:
         raise IntentError("未配置 DASHSCOPE_API_KEY，本地自动控制仍可用")
     # 固定北京地域 HTTPS 地址，不跟随重定向，不将密钥交给模型。

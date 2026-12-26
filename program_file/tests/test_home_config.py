@@ -18,7 +18,16 @@ class ConfigTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.path = Path(folder.name) / "config.json"
+        # 按真实项目结构创建临时根目录，避免读到个人 .env 或系统设备设置。
+        root = Path(folder.name)
+        (root / "program_file").mkdir()
+        self.path = root / "program_file" / "config.json"
+        env_path = patch.object(config, "ENV_PATH", root / ".env")
+        env_path.start()
+        self.addCleanup(env_path.stop)
+        env = patch.dict(os.environ, {key: "" for key in config.HARDWARE_SETTINGS.values()})
+        env.start()
+        self.addCleanup(env.stop)
         example = config.CONFIG_PATH.with_name("config.example.json")
         self.data = json.loads(example.read_text(encoding="utf-8"))
         process = patch.object(bridge.subprocess, "run")

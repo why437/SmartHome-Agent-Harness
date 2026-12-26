@@ -20,6 +20,7 @@
 - [x] **P1-1 指令队列。** 用线程安全队列替换单个 `self.command`。[离线测试](program_file/tests/test_command_queue.py)验证开灯、加湿、制冷按顺序各执行一次，切换模式清除旧模式待处理动作。
 - [x] **P1-2 状态和滞回控制。** 区分未知、排队中、执行中和执行结果，补全关闭加湿和制冷。[状态测试](program_file/tests/test_device_state.py)验证灯初始关闭时输入 260、270、370、460、370，只产生一次开灯和一次关灯。
 - [x] **P1-3 配置管理。** 提取连接参数、模拟开关和阈值。提供无密钥的[配置示例](program_file/config.example.json)，[离线测试](program_file/tests/test_home_config.py)验证更换工作目录仍可加载，配置无效时不误连真机。
+  - [x] 支持项目根目录的 [.env 模板](.env.example)，[离线测试](program_file/tests/test_env_config.py)覆盖密钥读取、设备路径覆盖和配置优先级。
 - [x] **P1-4 重连与退出。** [离线测试](program_file/tests/test_reconnect_shutdown.py)模拟首次离线再上线，验证无需重启即可恢复。关闭窗口时验证三个工作线程均能退出，包括等待队列和等待 SSH 的情况。
 
 ## P2　实现 Agent Harness
