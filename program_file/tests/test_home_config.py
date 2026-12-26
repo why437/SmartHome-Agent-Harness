@@ -114,7 +114,8 @@ class ConfigTests(unittest.TestCase):
                                        temperature_low=20, temperature_high=25)
         from unittest.mock import Mock
         window = Mock(mode="自动", display_real=False, closing=False)
-        submit = window.control_thread.set_command
+        submit = window.control_thread.enqueue
+        window.harness = app.AgentHarness(submit, window.log)
         with patch.object(app, "CONFIG", self.save()):
             for sample, expected in [
                 ((26, 55, 400), ["开灯", "加湿", "制冷"]),
@@ -123,4 +124,4 @@ class ConfigTests(unittest.TestCase):
             ]:
                 submit.reset_mock()
                 app.MainApp.on_data(window, *sample, False)
-                self.assertEqual([c.args[0] for c in submit.call_args_list], expected)
+                self.assertEqual([c.args[0].command for c in submit.call_args_list], expected)

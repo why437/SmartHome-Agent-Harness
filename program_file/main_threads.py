@@ -8,7 +8,9 @@ from PyQt5.QtCore import QThread, QTimer, pyqtSignal, Qt
 from Ui_smarthome import Ui_mainWindow
 import hardware_bridge
 from home_config import CONFIG
-from rule_agent import ActionResult, HomeContext, RuleAgent
+from agent_harness import AgentHarness, ToolRequest
+from home_tools import execute
+from rule_agent import ActionResult, HomeContext
 
 
 # 深色科技风样式表（Qt Style Sheets，语法与 CSS 类似）
@@ -114,15 +116,8 @@ class RecognizeThread(StoppableThread):
 
 class ControlThread(StoppableThread):
     """按提交顺序执行指令，空闲时等待新指令或停止通知。"""
-    action_ready = pyqtSignal(str, bool, bool)  # 指令、成功、尝试远程控制
+    action_ready = pyqtSignal(object, object)  # 请求和结果一起交给主线程
     state_changed = pyqtSignal()  # 只通知窗口刷新，状态以锁内最新快照为准
-    DEVICE_MAP = {
-        "开灯": ("led", "on"), "关灯": ("led", "off"),
-        "加湿": ("humidifier", "on"),
-        "停止加湿": ("humidifier", "off"),
-        "制冷": ("aircon", "on"),
-        "停止制冷": ("aircon", "off"),
-    }
 
     def __init__(self):
         super().__init__()
@@ -135,15 +130,12 @@ class ControlThread(StoppableThread):
 
     def _state_locked(self, device, real_input):
         """调用者持有 condition。开、关、开快速到达时以最后排队的目标为准。"""
-        for cmd, source in reversed(self.pending):
-            target, action = self.DEVICE_MAP[cmd]
-            if target == device and source == real_input:
-                return "排队中", action
-        if self.active is not None:
-            cmd, source = self.active
-            target, action = self.DEVICE_MAP[cmd]
-            if target == device and source == real_input:
-                return "执行中", action
+        for request in reversed(self.pending):
+            if request.tool == device and request.real_input == real_input:
+                return "排队中", request.action
+        active = self.active
+        if active and active.tool == device and active.real_input == real_input:
+            return "执行中", active.action
         return self.results.get((device, real_input), ("未知", None))
 
     def snapshot(self, real_input):
@@ -152,26 +144,27 @@ class ControlThread(StoppableThread):
             return {device: self._state_locked(device, real_input)
                     for device in ("led", "humidifier", "aircon")}
 
-    def set_command(self, cmd, real_input, *, automatic=False):
+    def enqueue(self, request: ToolRequest):
         """只对自动采集去重，用户再次发出的手势仍可执行。"""
-        if cmd not in self.DEVICE_MAP:
-            return
-        device, action = self.DEVICE_MAP[cmd]
-        real_input = real_input is True
         with self.condition:
             if not self.is_running:
-                return
-            if automatic and self._state_locked(device, real_input)[1] == action:
-                return
-            self.pending.append((cmd, real_input))
+                return False
+            if request.source == "自动":
+                target = self._state_locked(request.tool, request.real_input)[1]
+                if target == request.action:
+                    return False
+            self.pending.append(request)
             self.condition.notify()
         self.state_changed.emit()
+        return True
 
     def clear_pending(self):
         """切换模式时取消尚未取出的指令，已取出的动作继续执行。"""
         with self.condition:
+            cancelled = list(self.pending)
             self.pending.clear()
         self.state_changed.emit()
+        return cancelled
 
     def work(self):
         while self.process_next(wait=True):
@@ -184,22 +177,21 @@ class ControlThread(StoppableThread):
                 self.condition.wait_for(lambda: self.pending or not self.is_running)
             if not self.is_running or not self.pending:
                 return False
-            cmd, real_input = self.pending.popleft()
-            self.active = (cmd, real_input)
+            request = self.pending.popleft()
+            self.active = request
         self.state_changed.emit()
 
         # SSH 可能阻塞，先释放队列锁，让界面仍能提交、切换模式和停止。
-        device, action = self.DEVICE_MAP[cmd]
-        if real_input:
-            ok, real = hardware_bridge.control_device(device, action)
-        else:
-            ok, real = True, False
-        result = ActionResult(cmd, ok, attempted_remote=real)
+        try:
+            result = execute(request, hardware_bridge.control_device)
+        except Exception:
+            # 单次工具异常不应结束控制线程。此时无法确认是否已下发。
+            result = None
         with self.condition:
             self.active = None
-            self.results[device, real_input] = ("成功", action) if result.ok else ("失败", None)
-        # 保留现有 Qt 信号格式，让原来的界面和测试继续接收三个参数。
-        self.action_ready.emit(result.command, result.ok, result.attempted_remote)
+            state = ("成功", request.action) if result and result.ok else ("失败", None)
+            self.results[request.tool, request.real_input] = state
+        self.action_ready.emit(request, result)
         self.state_changed.emit()
         return True
 
@@ -216,6 +208,8 @@ class MainApp(QMainWindow, Ui_mainWindow):
         super().__init__()
         self.setupUi(self)
         self.text_log.setReadOnly(True)
+        # 逐条淘汰最旧日志，避免整屏清空导致刚刚提交的原因丢失。
+        self.text_log.document().setMaximumBlockCount(200)
 
         # 互斥模式按钮（自动来自 .ui，手势/语音这里新建）
         self.mode = "自动"
@@ -233,6 +227,7 @@ class MainApp(QMainWindow, Ui_mainWindow):
         self.collect_thread = CollectThread()
         self.recognize_thread = RecognizeThread()
         self.control_thread = ControlThread()
+        self.harness = AgentHarness(self.control_thread.enqueue, self.log)
         self.workers = (self.control_thread, self.collect_thread, self.recognize_thread)
         self.closing = False
         self.close_timer = QTimer(self)
@@ -393,18 +388,17 @@ class MainApp(QMainWindow, Ui_mainWindow):
         self.badge_src.style().unpolish(self.badge_src)
         self.badge_src.style().polish(self.badge_src)
 
-    # ---------- 逻辑（与旧版一致） ----------
+    # ---------- 模式切换、请求调度和结果展示 ----------
 
     def log(self, msg):
-        if self.text_log.document().lineCount() > 50:
-            self.text_log.clear()
         self.text_log.append(msg)
 
     def set_mode(self, mode):
         """切换控制模式：三种模式互斥，切一个就关其他"""
         if mode != self.mode:
             self.display_real = True
-            self.control_thread.clear_pending()
+            for request in self.control_thread.clear_pending():
+                self.log(f"#{request.request_id} {request.command} · 切换模式，已取消")
         self.mode = mode
         for btn, m in [(self.btn_auto, "自动"),
                        (self.btn_gesture, "手势"),
@@ -428,36 +422,33 @@ class MainApp(QMainWindow, Ui_mainWindow):
             self.display_real = real
             self.refresh_states()
         context = HomeContext(self.mode, temp, hum, light, real)
-        for action in RuleAgent.decide(context, CONFIG.thresholds):
-            self.control_thread.set_command(
-                action.command, context.real_input, automatic=True
-            )
+        self.harness.handle_sensor_tick(context, CONFIG.thresholds)
 
     def on_command(self, source, cmd, real_input):
         """收到识别线程的指令：只有匹配当前模式才执行（互斥的核心）"""
         if self.closing:
             return
-        if self.mode == source:
+        if self.harness.handle_command(self.mode, source, cmd, real_input):
             self.display_real = real_input
-            tag = "真实" if real_input else "模拟"
-            self.log(f"{tag}{source} → {cmd}（当前模式匹配）")
-            self.control_thread.set_command(cmd, real_input)
-        else:
-            self.log(f"忽略{source}指令（当前模式：{self.mode}）")
+            self.refresh_states()
 
     def on_gesture(self, name):
         if self.closing:
             return
         self.log(f"检测到真实手势：{name}（PAJ7620U2 / i2c-8 0x73）")
 
-    def on_action(self, cmd, ok, real):
+    def on_action(self, request: ToolRequest, result: ActionResult | None):
         # 历史结果只写日志，标签由 refresh_states 读取最新状态。
-        if not ok:
-            reason = "远程命令失败或超时" if real else "未下发硬件"
-            self.log(f"执行失败：{cmd}（{reason}，设备状态未知）")
+        label = f"#{request.request_id} {request.command}"
+        if result is None:
+            self.log(f"{label} · 执行失败（工具异常，下发情况未知）")
             return
-        tag = "命令成功，未回读" if real else "模拟输入，未下发硬件"
-        self.log(f"执行动作：{cmd}（{tag}）")
+        if not result.ok:
+            reason = "远程命令失败或超时" if result.attempted_remote else "未下发硬件"
+            self.log(f"{label} · 执行失败（{reason}，设备状态未知）")
+            return
+        tag = "命令成功，未回读" if result.attempted_remote else "模拟输入，未下发硬件"
+        self.log(f"{label} · {tag}")
 
     def closeEvent(self, event):
         """保留窗口和线程引用，等待已发出的 SSH 返回或超时。"""

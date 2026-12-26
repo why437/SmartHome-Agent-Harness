@@ -139,7 +139,7 @@ class DeviceStateTests(unittest.TestCase):
         self.write.side_effect = slow_write
         # 直接连接只设置同步事件，不从工作线程访问窗口。
         self.control.action_ready.connect(
-            lambda cmd, ok, real: completed.set() if cmd == "关灯" else None,
+            lambda request, result: completed.set() if request.command == "关灯" else None,
             app.Qt.DirectConnection,
         )
         self.control.start()

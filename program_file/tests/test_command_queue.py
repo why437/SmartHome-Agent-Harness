@@ -52,6 +52,9 @@ class CommandQueueTests(unittest.TestCase):
         self.window.set_mode("自动")
         self.assertFalse(self.control.process_next())
         self.write.assert_not_called()
+        log = self.window.text_log.toPlainText()
+        for label in ("#1 开灯", "#2 加湿", "#3 制冷"):
+            self.assertIn(label + " · 切换模式，已取消", log)
 
     def test_reselecting_current_mode_keeps_commands(self):
         self.window.on_data(26, 55, 200, True)
@@ -61,10 +64,13 @@ class CommandQueueTests(unittest.TestCase):
 
     def test_mixed_sources_preserve_results(self):
         results = []
-        self.control.action_ready.connect(lambda *args: results.append(args))
-        self.control.set_command("开灯", False)
-        self.control.set_command("加湿", True)
-        self.control.set_command("制冷", False)
+        self.control.action_ready.connect(
+            lambda req, result: results.append((req.command, result.ok, result.attempted_remote))
+        )
+        self.window.set_mode("手势")
+        self.window.on_command("手势", "开灯", False)
+        self.window.on_command("手势", "加湿", True)
+        self.window.on_command("手势", "制冷", False)
         for _ in range(3):
             self.assertTrue(self.control.process_next())
         self.write.assert_called_once_with("humidifier", "on")
@@ -73,12 +79,38 @@ class CommandQueueTests(unittest.TestCase):
         ])
 
     def test_stop_discards_pending_and_rejects_late_commands(self):
-        self.control.set_command("开灯", True)
+        self.window.set_mode("手势")
+        self.window.on_command("手势", "开灯", True)
+        self.assertEqual(len(self.control.pending), 1)
         self.control.stop()
-        self.control.set_command("制冷", True)
+        self.window.on_command("手势", "制冷", True)
         self.assertFalse(self.control.pending)
         self.assertFalse(self.control.process_next())
         self.write.assert_not_called()
+
+    def test_reason_and_result_share_request_id(self):
+        self.window.on_data(26, 55, 260, True)
+        self.window.on_data(26, 55, 270, True)
+        self.assertTrue(self.control.process_next())
+        self.assertFalse(self.control.process_next())
+        lines = self.window.text_log.toPlainText().splitlines()
+        records = [line for line in lines if "#1 " in line]
+        self.assertEqual(len(records), 2)
+        self.assertIn("光照 260 低于 350", records[0])
+        self.assertIn("命令成功，未回读", records[1])
+        self.assertEqual(sum("已入队" in line for line in lines), 1)
+
+    def test_tool_failure_does_not_stop_next_request(self):
+        self.write.side_effect = [RuntimeError("private detail"), (True, True)]
+        self.window.on_data(26, 40, 200, True)
+        self.assertTrue(self.control.process_next())
+        self.assertTrue(self.control.process_next())
+        self.assertEqual(self.control.snapshot(True)["led"], ("失败", None))
+        self.assertEqual(self.control.snapshot(True)["humidifier"], ("成功", "on"))
+        log = self.window.text_log.toPlainText()
+        self.assertIn("#1 开灯 · 执行失败", log)
+        self.assertIn("#2 加湿 · 命令成功", log)
+        self.assertNotIn("private detail", log)
 
     def test_stop_wakes_idle_worker(self):
         # 用事件确认线程已经进入等待路径，避免用 sleep 猜测时序。

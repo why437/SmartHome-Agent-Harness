@@ -134,8 +134,9 @@ class ReconnectTests(unittest.TestCase):
             raise subprocess.TimeoutExpired("ssh", 5)
 
         self.ssh.side_effect = blocked
-        window.control_thread.set_command("开灯", True)
-        window.control_thread.set_command("关灯", True)
+        window.set_mode("手势")
+        window.on_command("手势", "开灯", True)
+        window.on_command("手势", "关灯", True)
         for worker in window.workers:
             worker.start()
         try:
