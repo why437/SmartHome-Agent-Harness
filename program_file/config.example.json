@@ -1,0 +1,18 @@
+{
+  "hardware": {
+    "use_real_hardware": false,
+    "host": "192.0.2.10",
+    "user": "pi",
+    "remote_dir": "/home/pi/python-sensor",
+    "python": "/opt/archiconda3/envs/py38/bin/python",
+    "connect_timeout": 3,
+    "ssh_timeout": 5,
+    "sensor_timeout": 8,
+    "gesture_timeout": 10
+  },
+  "thresholds": {
+    "light_low": 350, "light_high": 450,
+    "humidity_low": 50, "humidity_high": 60,
+    "temperature_low": 24, "temperature_high": 28
+  }
+}

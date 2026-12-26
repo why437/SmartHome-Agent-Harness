@@ -5,6 +5,7 @@ from unittest.mock import patch
 from PyQt5.QtWidgets import QApplication
 
 import main_threads as app
+from home_config import HomeConfig
 
 
 class InputIsolationTests(unittest.TestCase):
@@ -13,6 +14,10 @@ class InputIsolationTests(unittest.TestCase):
         cls.qt = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
 
     def setUp(self):
+        # 固定默认阈值，避免个人配置影响回归测试。
+        config = patch.object(app, "CONFIG", HomeConfig())
+        config.start()
+        self.addCleanup(config.stop)
         bridge = app.hardware_bridge
         self.ssh = self.replace(bridge, "_ssh")
         self.replace(bridge, "_connected_cache", True)

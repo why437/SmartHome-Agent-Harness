@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import (QApplication, QMainWindow, QPushButton, QLabel,
 from PyQt5.QtCore import QThread, pyqtSignal, Qt
 from Ui_smarthome import Ui_mainWindow
 import hardware_bridge
+from home_config import CONFIG
 
 
 # 深色科技风样式表（Qt Style Sheets，语法与 CSS 类似）
@@ -240,6 +241,7 @@ class MainApp(QMainWindow, Ui_mainWindow):
         self.control_thread.start()
 
         self.log("系统启动：采集/识别/控制三线程运行中")
+        self.log(CONFIG.notice)
 
     # ---------- 界面搭建（只改外观，不动逻辑） ----------
 
@@ -414,17 +416,18 @@ class MainApp(QMainWindow, Ui_mainWindow):
             self.display_real = real
             self.refresh_states()
         # 两个阈值之间（含边界）不提交指令，保留上次的目标。
-        if light < 350:
+        limits = CONFIG.thresholds
+        if light < limits.light_low:
             self.control_thread.set_command("开灯", real, automatic=True)
-        elif light > 450:
+        elif light > limits.light_high:
             self.control_thread.set_command("关灯", real, automatic=True)
-        if hum < 50:
+        if hum < limits.humidity_low:
             self.control_thread.set_command("加湿", real, automatic=True)
-        elif hum > 60:
+        elif hum > limits.humidity_high:
             self.control_thread.set_command("停止加湿", real, automatic=True)
-        if temp > 28:
+        if temp > limits.temperature_high:
             self.control_thread.set_command("制冷", real, automatic=True)
-        elif temp < 24:
+        elif temp < limits.temperature_low:
             self.control_thread.set_command("停止制冷", real, automatic=True)
 
     def on_command(self, source, cmd, real_input):

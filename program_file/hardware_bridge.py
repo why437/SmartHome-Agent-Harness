@@ -1,32 +1,38 @@
 # -*- coding: utf-8 -*-
 """
 硬件桥接层：主机 PyQt5 通过 SSH 调用实验箱上的脚本，读写真实硬件。
-设计原则：实验箱在线 → 真硬件；离线 → 自动用模拟值（保证程序不崩）。
+默认模拟。仅配置明确启用真机且实验箱在线时使用真实硬件。
 """
+import random
+import shlex
 import subprocess
 
-# ============ 按你的实验箱实际情况改这几项 ============
-BOX_HOST = "192.168.43.106"    # 实验箱真实 IP（hostname -I 查到，与主机 WLAN 同网段）
-BOX_USER = "pi"                # SSH 用户名（实验箱终端显示 pi@NanoPC-T6-LTS）
-REMOTE_DIR = "/home/pi/python-sensor"       # 实验箱上驱动库与采集脚本的目录（已实测）
-BOX_PYTHON = "/opt/archiconda3/envs/py38/bin/python"  # 实验箱上装了 smbus 的 Python（系统 python3 没有）
-USE_REAL_HARDWARE = True       # True=真接实验箱；False=强制模拟（没箱子时改这里）
-SSH_TIMEOUT = 5                # SSH 连接超时秒数
-# ======================================================
+from home_config import CONFIG
 
-import random
+HW = CONFIG.hardware
+USE_REAL_HARDWARE = HW.use_real_hardware
+
+
+def _remote_python():
+    # SSH 在远端通过 shell 解释命令，含空格的路径需要单独引用。
+    return f"cd {shlex.quote(HW.remote_dir)} && {shlex.quote(HW.python)}"
+
 
 _connected_cache = None   # 缓存连接状态，避免每次都 ping
 
 
-def _ssh(command, timeout=SSH_TIMEOUT):
+def _ssh(command, timeout=None):
     """执行一次远程命令，返回输出文本；失败返回 None"""
+    if not USE_REAL_HARDWARE:
+        return None
+    if timeout is None:
+        timeout = HW.ssh_timeout
     cmd = [
         "ssh",
         "-o", "BatchMode=yes",              # 不用交互式输密码
-        "-o", "ConnectTimeout=3",           # 3 秒连不上就放弃
+        "-o", f"ConnectTimeout={HW.connect_timeout}",
         "-o", "StrictHostKeyChecking=no",
-        f"{BOX_USER}@{BOX_HOST}",
+        f"{HW.user}@{HW.host}",
         command,
     ]
     try:
@@ -44,6 +50,8 @@ def _ssh(command, timeout=SSH_TIMEOUT):
 def is_box_online():
     """检测实验箱是否在线（只检测一次，缓存结果）"""
     global _connected_cache
+    if not USE_REAL_HARDWARE:
+        return False
     if _connected_cache is None:
         out = _ssh("echo OK")
         _connected_cache = (out == "OK")
@@ -56,7 +64,7 @@ def read_sensors():
     返回 (温度, 湿度, 光照, 是否真实硬件)
     """
     if USE_REAL_HARDWARE and is_box_online():
-        out = _ssh(f"cd {REMOTE_DIR} && {BOX_PYTHON} box_sensor_read.py", timeout=8)
+        out = _ssh(f"{_remote_python()} box_sensor_read.py", timeout=HW.sensor_timeout)
         if out and "DATA" in out:
             parts = out.split("DATA")[-1].strip().split()
             if len(parts) == 3 and parts[0] != "--":
@@ -88,7 +96,7 @@ def control_device(device, action):
         if script:
             lib, code = script
             py = f"import {lib}; {lib}.{code}" if lib == "Dscene" else f"from {lib} import *; {code}"
-            out = _ssh(f"cd {REMOTE_DIR} && {BOX_PYTHON} -c \"{py}\"")
+            out = _ssh(f"{_remote_python()} -c \"{py}\"")
             return out is not None, True
     return False, False
 
@@ -101,8 +109,8 @@ def read_gesture(window=1.5):
     """
     if USE_REAL_HARDWARE and is_box_online():
         out = _ssh(
-            f"cd {REMOTE_DIR} && {BOX_PYTHON} box_gesture_read.py {window}",
-            timeout=10,
+            f"{_remote_python()} box_gesture_read.py {window}",
+            timeout=HW.gesture_timeout,
         )
         if out:
             for line in out.splitlines():

@@ -6,6 +6,7 @@ from unittest.mock import call, patch
 from PyQt5.QtWidgets import QApplication
 
 import main_threads as app
+from home_config import HomeConfig
 
 
 class CommandQueueTests(unittest.TestCase):
@@ -14,6 +15,10 @@ class CommandQueueTests(unittest.TestCase):
         cls.qt = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
 
     def setUp(self):
+        # 固定默认阈值，避免个人配置影响回归测试。
+        config = patch.object(app, "CONFIG", HomeConfig())
+        config.start()
+        self.addCleanup(config.stop)
         # 禁止实际 SSH 访问。只在并发测试中显式启动控制线程。
         ssh = patch.object(app.hardware_bridge, "_ssh", return_value=None)
         self.ssh = ssh.start()
