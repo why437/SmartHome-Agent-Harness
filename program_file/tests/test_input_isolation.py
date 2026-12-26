@@ -34,9 +34,8 @@ class InputIsolationTests(unittest.TestCase):
             thread.run()
 
     def run_control_once(self):
-        # 上轮同步执行后 stop() 已清除运行标志。
-        self.window.control_thread.is_running = True
-        self.run_once(self.window.control_thread)
+        # 边界温度可能没有动作，非阻塞取队避免等待下一次采集。
+        self.window.control_thread.process_next()
 
     def test_cooling_boundaries(self):
         for temp, action, state in [
@@ -80,7 +79,7 @@ class InputIsolationTests(unittest.TestCase):
                 self.write.assert_not_called()
 
     def check_light(self, simulated):
-        self.run_once(self.window.control_thread)
+        self.run_control_once()
         label = self.window.st_led_l.text()
         self.assertIn("● 开", label)  # 确保确实产生了动作
         if simulated:

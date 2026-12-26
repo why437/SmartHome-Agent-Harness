@@ -1,9 +1,11 @@
 import sys
 import random
 import time
+from collections import deque
+from threading import Condition
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QPushButton, QLabel,
                              QFrame, QGroupBox, QHBoxLayout, QVBoxLayout, QWidget)
-from PyQt5.QtCore import QThread, pyqtSignal, QMutex, Qt
+from PyQt5.QtCore import QThread, pyqtSignal, Qt
 from Ui_smarthome import Ui_mainWindow
 import hardware_bridge
 
@@ -106,48 +108,62 @@ class RecognizeThread(QThread):
 
 
 class ControlThread(QThread):
-    """控制线程：执行指令；用互斥锁保护指令变量，防止同时写乱"""
+    """按提交顺序执行指令，空闲时等待新指令或停止通知。"""
     action_ready = pyqtSignal(str, bool, bool)  # 指令、成功、尝试远程控制
+    DEVICE_MAP = {
+        "开灯": ("led", "on"), "关灯": ("led", "off"),
+        "加湿": ("humidifier", "on"),
+        "制冷": ("aircon", "on"),
+        "停止制冷": ("aircon", "off"),
+    }
 
     def __init__(self):
         super().__init__()
         self.is_running = True
-        self.mutex = QMutex()      # 互斥锁
-        self.command = None        # 待执行的指令
+        self.pending = deque()
+        self.condition = Condition()  # 同一把锁保护队列和运行标志
 
     def set_command(self, cmd, real_input):
         """把指令和产生它的输入来源一起保存，避免被下一轮采集结果影响。"""
-        self.mutex.lock()          # 上锁：同一时刻只允许一个线程改 command
-        self.command = (cmd, real_input)
-        self.mutex.unlock()        # 解锁
+        with self.condition:
+            if self.is_running:
+                self.pending.append((cmd, real_input))
+                self.condition.notify()
+
+    def clear_pending(self):
+        """切换模式时取消尚未取出的指令，已取出的动作继续执行。"""
+        with self.condition:
+            self.pending.clear()
 
     def run(self):
-        while self.is_running:
-            self.mutex.lock()
-            pending = self.command
-            self.command = None
-            self.mutex.unlock()
-            if pending:
-                cmd, real_input = pending
-                # 指令 → 映射到实验箱的真实执行器
-                device_map = {
-                    "开灯": ("led", "on"), "关灯": ("led", "off"),
-                    "加湿": ("humidifier", "on"),
-                    "制冷": ("aircon", "on"),
-                    "停止制冷": ("aircon", "off"),
-                }
-                if cmd in device_map:
-                    device, action = device_map[cmd]
-                    # 模拟输入只能用于演示，即使实验箱在线也不调用硬件接口。
-                    if real_input is True:
-                        ok, real = hardware_bridge.control_device(device, action)
-                    else:
-                        ok, real = True, False
-                    self.action_ready.emit(cmd, ok, real)
-            time.sleep(0.2)
+        while self.process_next(wait=True):
+            pass
+
+    def process_next(self, wait=False):
+        """处理队首一条指令。停止或非阻塞调用时队列为空则返回 False。"""
+        with self.condition:
+            if wait:
+                self.condition.wait_for(lambda: self.pending or not self.is_running)
+            if not self.is_running or not self.pending:
+                return False
+            cmd, real_input = self.pending.popleft()
+
+        # SSH 可能阻塞，先释放队列锁，让界面仍能提交、切换模式和停止。
+        if cmd in self.DEVICE_MAP:
+            device, action = self.DEVICE_MAP[cmd]
+            # 模拟输入只能用于演示，即使实验箱在线也不调用硬件接口。
+            if real_input is True:
+                ok, real = hardware_bridge.control_device(device, action)
+            else:
+                ok, real = True, False
+            self.action_ready.emit(cmd, ok, real)
+        return True
 
     def stop(self):
-        self.is_running = False
+        with self.condition:
+            self.is_running = False
+            self.pending.clear()
+            self.condition.notify_all()  # 空队列上的线程也需要被唤醒才能退出
 
 
 class MainApp(QMainWindow, Ui_mainWindow):
@@ -166,12 +182,12 @@ class MainApp(QMainWindow, Ui_mainWindow):
 
         # 重建深色界面（布局 + 样式）
         self._build_ui()
-        self.set_mode("自动")
 
         # 创建三个线程
         self.collect_thread = CollectThread()
         self.recognize_thread = RecognizeThread()
         self.control_thread = ControlThread()
+        self.set_mode("自动")
 
         # 连接信号槽：子线程信号 → 主线程函数
         self.collect_thread.data_ready.connect(self.on_data)
@@ -317,6 +333,8 @@ class MainApp(QMainWindow, Ui_mainWindow):
 
     def set_mode(self, mode):
         """切换控制模式：三种模式互斥，切一个就关其他"""
+        if mode != self.mode:
+            self.control_thread.clear_pending()
         self.mode = mode
         for btn, m in [(self.btn_auto, "自动"),
                        (self.btn_gesture, "手势"),
