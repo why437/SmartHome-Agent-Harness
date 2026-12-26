@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from itertools import count
 
-from home_tools import COMMANDS, validate_request
+from home_tools import COMMANDS, validate_request, validate_text_plan
 from rule_agent import Action, RuleAgent
 
 
@@ -16,6 +16,7 @@ class ToolRequest:
     tool: str
     action: str
     reason: str
+    confirmed: bool = False  # 仅由本地界面提供，模型无权声明已确认
 
 
 class AgentHarness:
@@ -35,11 +36,31 @@ class AgentHarness:
             return self.reject("识别来源无效")
         return self.submit(mode, source, real_input, Action(cmd, "当前模式匹配"))
 
+    def handle_text_plan(self, mode, actions, real_input, *, confirmed=False):
+        """先整批校验，避免前一条已入队才发现后一条非法。"""
+        if mode != "文本" or type(real_input) is not bool:
+            return self.reject("文本模式或来源无效")
+        if real_input and confirmed is not True:
+            return self.reject("真机文本动作尚未确认")
+        try:
+            plan = validate_text_plan(actions)
+        except ValueError as error:
+            return self.reject(str(error))
+        if not plan:
+            self.log("未识别到明确的可用动作，未执行")
+            return False
+        reason = "文本建议已确认" if real_input else "文本模拟演示"
+        for command in plan:
+            if not self.submit(mode, "文本", real_input, Action(command, reason),
+                               confirmed=confirmed):
+                return False
+        return True
+
     def reject(self, reason):
         self.log(f"拒绝指令 · {reason}")
         return False
 
-    def submit(self, mode, source, real_input, candidate):
+    def submit(self, mode, source, real_input, candidate, *, confirmed=False):
         if type(mode) is not str or mode != source:
             return self.reject("来源与当前模式不匹配")
         if not isinstance(candidate, Action) or type(candidate.command) is not str:
@@ -50,7 +71,7 @@ class AgentHarness:
         if type(target) is not tuple or len(target) != 2:
             return self.reject("工具参数格式无效")
         request = ToolRequest(next(self.ids), source, real_input, candidate.command,
-                              *target, candidate.reason)
+                              *target, candidate.reason, confirmed=confirmed)
         try:
             validate_request(request)
         except ValueError as error:

@@ -26,7 +26,7 @@
 
 - [x] **P2-1 提取本地规则。** [RuleAgent](program_file/rule_agent.py) 定义输入、动作和结果结构，将阈值判断移出 `on_data()`。[独立测试](program_file/tests/test_rule_agent.py)无需 Qt 和实验箱即可验证多条件触发和模式互斥。
 - [x] **P2-2 接入 Harness 和工具层。** [调度与工具测试](program_file/tests/test_agent_harness.py)覆盖来源、模式、工具和参数校验。[队列测试](program_file/tests/test_command_queue.py)验证单次入队、原因与执行结果关联、切换模式取消和异常恢复。
-- [ ] **P2-3 可选自然语言控制。** 接入 LlmAgent。验证缺少 API 配置时本地自动控制仍可用，模型超时或输出无效时不执行设备动作。
+- [x] **P2-3 可选自然语言控制。** 接入 [LlmAgent](program_file/llm_agent.py)。[协议测试](program_file/tests/test_llm_agent.py)和[离屏测试](program_file/tests/test_text_control.py)验证缺密钥不影响自动控制，超时、无效或过期回复不触发动作，真机文本计划需确认。实际云端识别效果待验证。
 - [ ] **P2-4 真实语音识别。** 接入音频输入和语音转文字，明确区分录音识别与随机演示。验证无麦克风或识别失败时不会生成控制动作。
 
 ## P3　联调与展示

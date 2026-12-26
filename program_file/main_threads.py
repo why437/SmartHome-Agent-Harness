@@ -2,7 +2,7 @@ import sys
 import random
 from collections import deque
 from threading import Condition, Event
-from PyQt5.QtWidgets import (QApplication, QMainWindow, QPushButton, QLabel,
+from PyQt5.QtWidgets import (QApplication, QMainWindow, QPushButton, QLabel, QLineEdit,
                              QFrame, QGroupBox, QHBoxLayout, QVBoxLayout, QWidget)
 from PyQt5.QtCore import QThread, QTimer, pyqtSignal, Qt
 from Ui_smarthome import Ui_mainWindow
@@ -10,6 +10,7 @@ import hardware_bridge
 from home_config import CONFIG
 from agent_harness import AgentHarness, ToolRequest
 from home_tools import execute
+from llm_agent import IntentError, LlmAgent
 from rule_agent import ActionResult, HomeContext
 
 
@@ -203,6 +204,27 @@ class ControlThread(StoppableThread):
             self.condition.notify_all()  # 空队列上的线程也需要被唤醒才能退出
 
 
+class IntentThread(QThread):
+    """每次主动发送只运行一次。主线程收到 finished 后再读取结果。"""
+    def __init__(self, text, generation):
+        super().__init__()
+        self.text = text
+        self.generation = generation
+        self.plan = ()
+        self.error = ""
+
+    def run(self):
+        try:
+            self.plan = LlmAgent().interpret(self.text)
+        except IntentError as error:
+            self.error = str(error)
+        except Exception:
+            # 未预期的异常也不打印请求、鉴权信息或用户文本。
+            self.error = "文本识别失败，未执行动作"
+        finally:
+            self.text = ""
+
+
 class MainApp(QMainWindow, Ui_mainWindow):
     def __init__(self):
         super().__init__()
@@ -216,9 +238,14 @@ class MainApp(QMainWindow, Ui_mainWindow):
         self.display_real = True
         self.btn_gesture = QPushButton("手势")
         self.btn_voice = QPushButton("语音")
+        self.btn_text = QPushButton("文本")
+        self.intent_thread = None
+        self.text_generation = 0
+        self.pending_plan = ()
         self.btn_auto.clicked.connect(lambda: self.set_mode("自动"))
         self.btn_gesture.clicked.connect(lambda: self.set_mode("手势"))
         self.btn_voice.clicked.connect(lambda: self.set_mode("语音"))
+        self.btn_text.clicked.connect(lambda: self.set_mode("文本"))
 
         # 重建深色界面（布局 + 样式）
         self._build_ui()
@@ -291,7 +318,7 @@ class MainApp(QMainWindow, Ui_mainWindow):
         ctrl = QGroupBox("控制方式（互斥）")
         ctrl_lay = QVBoxLayout(ctrl)
         ctrl_lay.setSpacing(10)
-        for b in (self.btn_auto, self.btn_gesture, self.btn_voice):
+        for b in (self.btn_auto, self.btn_gesture, self.btn_voice, self.btn_text):
             ctrl_lay.addWidget(b)
         ctrl_lay.addSpacing(6)
         ctrl_lay.addWidget(self._make_status_row("照明灯 D7", self.st_led_l))
@@ -303,6 +330,31 @@ class MainApp(QMainWindow, Ui_mainWindow):
         log_box = QGroupBox("运行日志")
         log_lay = QVBoxLayout(log_box)
         log_lay.addWidget(self.text_log)
+        self.text_panel = QWidget()
+        panel = QVBoxLayout(self.text_panel)
+        panel.setContentsMargins(0, 0, 0, 0)
+        self.text_hint = QLabel()
+        self.text_hint.setWordWrap(True)
+        panel.addWidget(self.text_hint)
+        row = QHBoxLayout()
+        self.text_input = QLineEdit()
+        self.text_input.setPlaceholderText("例如：请开灯并加湿")
+        self.text_input.setStyleSheet("background:#161b22; color:#e6edf3; padding:8px;")
+        self.btn_send = QPushButton("发送")
+        self.btn_send.setMinimumWidth(72)
+        self.btn_send.clicked.connect(self.send_text)
+        row.addWidget(self.text_input, 1)
+        row.addWidget(self.btn_send)
+        panel.addLayout(row)
+        confirm_row = QHBoxLayout()
+        self.btn_confirm = QPushButton("确认执行真机动作")
+        self.btn_cancel = QPushButton("取消")
+        self.btn_confirm.clicked.connect(self.confirm_text)
+        self.btn_cancel.clicked.connect(self.cancel_text)
+        confirm_row.addWidget(self.btn_confirm)
+        confirm_row.addWidget(self.btn_cancel)
+        panel.addLayout(confirm_row)
+        log_lay.addWidget(self.text_panel)
 
         bottom = QHBoxLayout()
         bottom.setSpacing(12)
@@ -382,7 +434,7 @@ class MainApp(QMainWindow, Ui_mainWindow):
 
     def _refresh_badges(self, real):
         src = "真实硬件" if real else "模拟数据"
-        self.setWindowTitle(f"智慧家居 · 三线程版（数据源：{src}）")
+        self.setWindowTitle(f"智慧家居（数据源：{src}）")
         self.badge_src.setText(f"数据源：{src}")
         self.badge_src.setObjectName("badgeOk" if real else "badgeWarn")
         self.badge_src.style().unpolish(self.badge_src)
@@ -394,21 +446,84 @@ class MainApp(QMainWindow, Ui_mainWindow):
         self.text_log.append(msg)
 
     def set_mode(self, mode):
-        """切换控制模式：三种模式互斥，切一个就关其他"""
+        """切走再切回也不能复用旧回复或旧确认。"""
         if mode != self.mode:
-            self.display_real = True
+            self.text_generation += 1
+            self.pending_plan = ()
+            self.display_real = CONFIG.hardware.use_real_hardware if mode == "文本" else True
             for request in self.control_thread.clear_pending():
                 self.log(f"#{request.request_id} {request.command} · 切换模式，已取消")
         self.mode = mode
+        self.text_panel.setVisible(mode == "文本")
+        self.refresh_text_panel()
         for btn, m in [(self.btn_auto, "自动"),
                        (self.btn_gesture, "手势"),
-                       (self.btn_voice, "语音")]:
+                       (self.btn_voice, "语音"), (self.btn_text, "文本")]:
             btn.setProperty("active", "true" if m == mode else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
             btn.setText(m + (" [当前]" if m == mode else ""))
         self.badge_mode.setText(f"当前模式：{mode}")
         self.log("控制模式 → " + mode + "（其他模式已互斥关闭）")
+
+    def refresh_text_panel(self):
+        busy = self.intent_thread is not None
+        preview = bool(self.pending_plan)
+        self.btn_send.setEnabled(not busy and not preview)
+        self.text_input.setEnabled(not busy and not preview)
+        self.btn_confirm.setVisible(preview)
+        self.btn_cancel.setVisible(preview)
+        if preview:
+            hint = "待执行真机动作：" + "、".join(self.pending_plan)
+        elif busy:
+            hint = "正在等待千问回复…"
+        else:
+            target = "真机需确认" if CONFIG.hardware.use_real_hardware else "仅模拟执行"
+            hint = f"发送时将本次文本提交给阿里云百炼 · {target}"
+        self.text_hint.setText(hint)
+
+    def send_text(self):
+        if self.closing or self.mode != "文本" or self.intent_thread or self.pending_plan:
+            return
+        text = self.text_input.text().strip()
+        if not text:
+            self.log("请输入控制需求")
+            return
+        self.intent_thread = IntentThread(text, self.text_generation)
+        self.intent_thread.finished.connect(self.receive_text)
+        self.refresh_text_panel()
+        self.intent_thread.start()
+
+    def receive_text(self):
+        # 请求执行期间不允许再次发送，因此始终只有一个待处理线程。
+        worker = self.intent_thread
+        self.intent_thread = None
+        worker.deleteLater()
+        if self.closing:
+            return
+        if self.mode == "文本" and worker.generation == self.text_generation:
+            if worker.error:
+                self.log(worker.error)
+            elif worker.plan and CONFIG.hardware.use_real_hardware:
+                self.pending_plan = worker.plan
+            else:
+                self.harness.handle_text_plan(self.mode, worker.plan, False)
+        self.refresh_text_panel()
+
+    def confirm_text(self):
+        if (self.closing or self.mode != "文本" or not self.pending_plan
+                or not CONFIG.hardware.use_real_hardware):
+            return
+        # 先消费待确认计划，连续点击也不会重复入队。
+        plan = self.pending_plan
+        self.pending_plan = ()
+        self.harness.handle_text_plan(self.mode, plan, True, confirmed=True)
+        self.refresh_text_panel()
+
+    def cancel_text(self):
+        self.pending_plan = ()
+        self.refresh_text_panel()
+        self.log("已取消文本计划，未执行动作")
 
     def on_data(self, temp, hum, light, real):
         """更新界面，把本轮读数交给本地规则，并保留输入来源。"""
@@ -454,12 +569,13 @@ class MainApp(QMainWindow, Ui_mainWindow):
         """保留窗口和线程引用，等待已发出的 SSH 返回或超时。"""
         if not self.closing:
             self.closing = True
+            self.pending_plan = ()
             for worker in self.workers:
                 worker.stop()
             self.setEnabled(False)
             self.log("正在等待工作线程退出…")
         # 让 Qt 继续处理界面事件，重复点击关闭也只用一个定时器。
-        if any(worker.isRunning() for worker in self.workers):
+        if self.intent_thread is not None or any(worker.isRunning() for worker in self.workers):
             event.ignore()
             if not self.close_timer.isActive():
                 self.close_timer.start()

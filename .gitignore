@@ -36,3 +36,6 @@ venv/
 
 # 智能视觉分拣项目独立管理
 /smart-sorting/
+
+# 个人学习笔记
+/harness&deepagents.md

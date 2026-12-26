@@ -16,14 +16,32 @@ def validate_tool(tool, action):
         raise ValueError("非法动作参数")
 
 
+def validate_text_plan(actions):
+    """先检查整个计划，再冻结为元组，保证预览和执行使用同一份动作。"""
+    if type(actions) not in (tuple, list) or len(actions) > 3:
+        raise ValueError("动作列表格式或数量无效")
+    seen = set()
+    for command in actions:
+        if type(command) is not str or command not in COMMANDS:
+            raise ValueError("未知文本指令")
+        tool, action = COMMANDS[command]
+        validate_tool(tool, action)
+        if tool in seen:
+            raise ValueError("同一设备出现重复或冲突动作")
+        seen.add(tool)
+    return tuple(actions)
+
+
 def validate_request(request):
     """入队前和执行前共用校验，拒绝指令与实际写入目标不一致的请求。"""
-    if type(request.source) is not str or request.source not in ("自动", "手势", "语音"):
+    if type(request.source) is not str or request.source not in ("自动", "手势", "语音", "文本"):
         raise ValueError("未知输入来源")
     if type(request.real_input) is not bool:
         raise ValueError("输入来源标记无效")
     if request.source == "语音" and request.real_input:
         raise ValueError("尚未接入真实语音")
+    if request.source == "文本" and request.real_input and request.confirmed is not True:
+        raise ValueError("真机文本动作尚未确认")
     validate_tool(request.tool, request.action)
     if type(request.command) is not str or COMMANDS.get(request.command) != (request.tool, request.action):
         raise ValueError("指令与工具参数不匹配")
